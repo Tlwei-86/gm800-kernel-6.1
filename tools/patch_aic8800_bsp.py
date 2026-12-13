@@ -97,9 +97,73 @@ def main():
 }"""
 
     ok_c = patch_file(c_file, old_c, new_c, "aicbt_patch_info_unpack bounds check")
-    
-    if ok_h and ok_c:
-        print("[*] AIC8800 BSP driver stack canary protection successfully deployed!")
+
+    # 3. Mask D80 chip_rev to lower 3 bits (0x47 -> 7 = CHIP_REV_U03)
+    old_rev = """\telse if(sdiodev->chipid == PRODUCT_ID_AIC8800D80){
+
+\t\tif (rwnx_send_dbg_mem_read_req(sdiodev, mem_addr, &rd_mem_addr_cfm))
+\t\t\treturn -1;
+
+\t\taicbsp_info.chip_rev = (u8)(rd_mem_addr_cfm.memdata >> 16);"""
+    old_rev_alt = """    else if(sdiodev->chipid == PRODUCT_ID_AIC8800D80){
+
+\t\tif (rwnx_send_dbg_mem_read_req(sdiodev, mem_addr, &rd_mem_addr_cfm))
+\t\t\treturn -1;
+
+\t\taicbsp_info.chip_rev = (u8)(rd_mem_addr_cfm.memdata >> 16);"""
+    with open(c_file, "r", encoding="utf-8", errors="ignore") as f:
+        c_content = f.read()
+    if old_rev_alt in c_content and old_rev not in c_content:
+        old_rev = old_rev_alt
+    new_rev = old_rev.replace("(u8)(rd_mem_addr_cfm.memdata >> 16);", "(u8)((rd_mem_addr_cfm.memdata >> 16) & 0x07);")
+    ok_rev = patch_file(c_file, old_rev, new_rev, "AIC8800D80 chip_rev & 0x07 mask")
+
+    # 4. Load fw_patch_8800d80_u02_ext0.bin @ FW_RAM_PATCH_BASE_ADDR_8800D80_U02 for BT 5.0
+    old_ext0 = """\tif (rwnx_plat_bin_fw_upload_android(sdiodev, patch_info.addr_adid, aicbsp_firmware_list[aicbsp_info.cpmode].bt_adid))
+\t\treturn -1;
+\tif (rwnx_plat_bin_fw_upload_android(sdiodev, patch_info.addr_patch, aicbsp_firmware_list[aicbsp_info.cpmode].bt_patch))
+\t\treturn -1;
+\treturn 0;"""
+    new_ext0 = """\tif (rwnx_plat_bin_fw_upload_android(sdiodev, patch_info.addr_adid, aicbsp_firmware_list[aicbsp_info.cpmode].bt_adid))
+\t\treturn -1;
+\tif (rwnx_plat_bin_fw_upload_android(sdiodev, patch_info.addr_patch, aicbsp_firmware_list[aicbsp_info.cpmode].bt_patch))
+\t\treturn -1;
+\tif (sdiodev->chipid == PRODUCT_ID_AIC8800D80 &&
+\t\t(aicbsp_info.chip_rev == CHIP_REV_U02 || aicbsp_info.chip_rev == CHIP_REV_U03)) {
+\t\tif (rwnx_plat_bin_fw_upload_android(sdiodev, FW_RAM_PATCH_BASE_ADDR_8800D80_U02, "fw_patch_8800d80_u02_ext0.bin"))
+\t\t\treturn -1;
+\t}
+\treturn 0;"""
+    ok_ext0 = patch_file(c_file, old_ext0, new_ext0, "AIC8800D80 BT5 fw_patch_8800d80_u02_ext0.bin upload")
+
+    # 5. Force 50 MHz SDIO clock (FEATURE_SDIO_CLOCK) on D80 for 3.3V VCCIO3 stability
+    old_clk = """\t}else if (aicbsp_sdiodev->chipid == PRODUCT_ID_AIC8800D80){
+        feature->sdio_clock = FEATURE_SDIO_CLOCK_V3;
+\t}"""
+    new_clk = """\t}else if (aicbsp_sdiodev->chipid == PRODUCT_ID_AIC8800D80){
+        feature->sdio_clock = FEATURE_SDIO_CLOCK;
+\t}"""
+    ok_clk = patch_file(c_file, old_clk, new_clk, "AIC8800D80 50MHz FEATURE_SDIO_CLOCK")
+
+    # 6. Match any SDIO device ID & use 3.3V SDIO v2 aicwf_sdio_func_init
+    bsp_sdio_file = os.path.join(bsp_dir, "aicsdio.c")
+    ok_sdio_id = patch_file(
+        bsp_sdio_file,
+        "{SDIO_DEVICE_CLASS(SDIO_CLASS_WLAN)},",
+        "{SDIO_DEVICE(SDIO_ANY_ID, SDIO_ANY_ID)},",
+        "AIC8800 BSP SDIO_DEVICE(SDIO_ANY_ID, SDIO_ANY_ID)",
+    )
+
+    fdrv_c_file = os.path.join(os.path.dirname(bsp_dir), "aic8800_fdrv", "aicwf_sdio.c")
+    ok_fdrv_init = patch_file(
+        fdrv_c_file,
+        "err = aicwf_sdiov3_func_init(sdiodev);",
+        "err = aicwf_sdio_func_init(sdiodev);",
+        "AIC8800 FDRV 3.3V aicwf_sdio_func_init",
+    )
+
+    if ok_h and ok_c and ok_rev and ok_ext0 and ok_clk and ok_sdio_id and ok_fdrv_init:
+        print("[*] All AIC8800 BSP/FDRV hardware & security patches successfully deployed!")
         sys.exit(0)
     else:
         print("[-] Patching failed!")
