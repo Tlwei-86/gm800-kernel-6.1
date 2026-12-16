@@ -6,3 +6,4 @@ __pycache__/
 *.pyc
 *.img
 *.tar.gz
+tools/patch_aic8800_bsp/target/

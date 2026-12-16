@@ -392,7 +392,7 @@
 		clock-names = "ext_clock";
 		pinctrl-names = "default";
 		pinctrl-0 = <&wifi_enable_h &wifi_32k>;
-		post-power-on-delay-ms = <200>;
+		post-power-on-delay-ms = <300>;
 		reset-gpios = <&gpio2 RK_PB1 GPIO_ACTIVE_LOW>;
 	};
 
@@ -698,8 +698,10 @@
 	status = "okay";
 };
 
+/* VCCIO3 is fixed at 3.3V (no 1.8V vqmmc-supply), so SDIO1 must run at 3.3V 50 MHz
+ * SD High-Speed mode to avoid UHS SDR104 -84 (-EILSEQ) and retune MM_START_REQ timeouts. */
 &sdmmc1 {
-	max-frequency = <150000000>;
+	max-frequency = <50000000>;
 	supports-sdio;
 	bus-width = <4>;
 	disable-wp;
@@ -710,7 +712,6 @@
 	non-removable;
 	pinctrl-names = "default";
 	pinctrl-0 = <&sdmmc1_bus4 &sdmmc1_cmd &sdmmc1_clk>;
-	sd-uhs-sdr104;
 	status = "okay";
 };
 

@@ -1,0 +1,7 @@
+[package]
+name = "patch_aic8800_bsp"
+version = "0.2.0"
+edition = "2021"
+description = "Zero-dependency patcher for AIC8800 BSP/FDRV Linux 6.1 driver sources on GM800 (RK3566)"
+
+[dependencies]

@@ -84,8 +84,12 @@ jobs:
             echo "Patched drivers/net/wireless/Makefile: CONFIG_SPARD_WLAN_SUPPORT -> CONFIG_AIC_WLAN_SUPPORT"
           fi
 
-          # 1c. Patch aic8800_bsp stack buffer bug (prevent aicbt_patch_trap_data_load stack smashing panic)
-          python3 tools/patch_aic8800_bsp.py linux-src
+          # 1c. Patch aic8800_bsp/fdrv (stack guard, chip_rev, BT5 ext0, 50 MHz SDIO cap) via zero-dep Rust tool
+          if ! command -v cargo >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends cargo rustc
+          fi
+          cargo test --manifest-path tools/patch_aic8800_bsp/Cargo.toml
+          cargo run --release --manifest-path tools/patch_aic8800_bsp/Cargo.toml -- linux-src
 
           # 2. Pick base defconfig
           cd linux-src
@@ -138,8 +142,10 @@ jobs:
             python3 - << 'PYEOF'
           dtb = open("dist/rk3566-gm800.dtb", "rb").read()
           assert dtb[:4] == b"\xd0\x0d\xfe\xed", "Bad DTB magic!"
+          assert b"sd-uhs-sdr104" not in dtb, "Unexpected sd-uhs-sdr104 on 3.3V VCCIO3!"
           assert b"snps,dwcmshc-sdhci" in dtb, "Missing U-Boot eMMC compatible snps,dwcmshc-sdhci!"
           assert b"WIFI,poweren_gpio" not in dtb, "Unexpected WIFI,poweren_gpio conflict!"
+          assert b"sd-uhs-sdr104" not in dtb, "Unexpected sd-uhs-sdr104 on 3.3V VCCIO3!"
           print(f"DTB OK (dtb_only): size={len(dtb)} bytes, snps,dwcmshc-sdhci verified!")
           PYEOF
             (cd "$OUT" && sha256sum rk3566-gm800.dtb > SHA256SUMS.txt)
@@ -178,6 +184,7 @@ jobs:
 
           dtb = open("dist/rk3566-gm800.dtb", "rb").read()
           assert dtb[:4] == b"\xd0\x0d\xfe\xed", "Bad DTB magic!"
+          assert b"sd-uhs-sdr104" not in dtb, "Unexpected sd-uhs-sdr104 on 3.3V VCCIO3!"
 
           krel = os.environ.get("KERNEL_RELEASE") or open("linux-src/include/config/kernel.release").read().strip()
           mod_tar = f"dist/modules-{krel}.tar.gz"
@@ -198,18 +205,31 @@ jobs:
           missing = [m for m in required if m not in basenames]
           assert not missing, f"Missing required kernel modules: {missing}"
 
-          # Verify AIC8800 firmware path inside compiled aic8800_bsp.ko
+          # Verify AIC8800 firmware path & 50 MHz SDIO cap inside compiled modules
           with tarfile.open(mod_tar, "r:gz") as tf:
               bsp_member = next(m for m in tf.getmembers() if os.path.basename(m.name) == "aic8800_bsp.ko")
               bsp_bytes = tf.extractfile(bsp_member).read()
+              fdrv_member = next(m for m in tf.getmembers() if os.path.basename(m.name) == "aic8800_fdrv.ko")
+              fdrv_bytes = tf.extractfile(fdrv_member).read()
           assert b"/lib/firmware/aic8800/SDIO/aic8800D80/" in bsp_bytes, \
               "Expected firmware path /lib/firmware/aic8800/SDIO/aic8800D80/ not found in aic8800_bsp.ko!"
           assert b"fw_patch_8800d80_u02_ext0.bin" in bsp_bytes, \
               "Expected BT5 ext0 firmware fw_patch_8800d80_u02_ext0.bin not found in aic8800_bsp.ko!"
+          assert b"Capped SDIO Clock" in bsp_bytes, \
+              "Expected 50 MHz SDIOv3 clock cap not found in aic8800_bsp.ko!"
+          assert b"Capped SDIO Clock" in fdrv_bytes, \
+              "Expected 50 MHz SDIOv3 clock cap not found in aic8800_fdrv.ko!"
 
-          # Verify firmware bundle contains required AIC8800D80 u02 & Silead files
+          # Verify firmware bundle contains required AIC8800D80 u02, ultrastable userconfig, D80H fw & Silead files
           with tarfile.open("dist/firmware-gm800.tar.gz", "r:gz") as tf:
               fw_names = set(tf.getnames())
+              uc_bytes = tf.extractfile("aic8800/SDIO/aic8800D80/aic_userconfig_8800d80.txt").read()
+              u02_bytes = tf.extractfile("aic8800/SDIO/aic8800D80/fmacfw_8800d80_u02.bin").read()
+              h_u02_bytes = tf.extractfile("aic8800/SDIO/aic8800D80/fmacfw_8800d80_h_u02.bin").read()
+          assert b"enable=0" in uc_bytes and b"ofst_enable=1" not in uc_bytes, \
+              "aic_userconfig_8800d80.txt must be the ultrastable config!"
+          assert u02_bytes == h_u02_bytes, \
+              "fmacfw_8800d80_u02.bin must match AIC8800D80H fmacfw_8800d80_h_u02.bin!"
           for expected_fw in [
               "silead/gslx680-gm800.fw",
               "aic8800/SDIO/aic8800D80/fmacfw_8800d80_u02.bin",
